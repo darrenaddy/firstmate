@@ -50,7 +50,8 @@ fm_sup_task_needs_pending_reply_supervision() {  # <state-dir> <task-id>
 }
 
 fm_sup_status_lifecycle_verb() {  # <status-file>
-  local file=$1 line stripped verb lifecycle=''
+  local file=$1 line stripped verb lifecycle='' key note
+  local pending_reply_key='' pending_reply_previous=''
   [ -f "$file" ] || return 1
   while IFS= read -r line || [ -n "$line" ]; do
     stripped=${line//[[:space:]]/}
@@ -60,13 +61,52 @@ fm_sup_status_lifecycle_verb() {  # <status-file>
     verb=${verb#"${verb%%[![:space:]]*}"}
     verb=${verb%"${verb##*[![:space:]]}"}
     case "$verb" in
-      working|needs-decision|blocked|done|failed|"${FM_CLASSIFY_PAUSED_VERB:-paused}")
+      resolved)
+        key=$(fm_sup_status_key "$line")
+        note=${line#*:}
+        note=${note#"${note%%[![:space:]]*}"}
+        if [ -n "$pending_reply_key" ] \
+          && [ "$key" = "$pending_reply_key" ] \
+          && [ "${note#pending-reply-resolved:}" != "$note" ]; then
+          lifecycle=$pending_reply_previous
+          pending_reply_key=
+          pending_reply_previous=
+        fi
+        ;;
+      working|needs-decision|done|failed|"${FM_CLASSIFY_PAUSED_VERB:-paused}")
+        lifecycle=$verb
+        pending_reply_key=
+        pending_reply_previous=
+        ;;
+      blocked)
+        key=$(fm_sup_status_key "$line")
+        note=${line#*:}
+        note=${note#"${note%%[![:space:]]*}"}
+        if [ -n "$key" ] \
+          && [ "${key#pending-reply-}" != "$key" ] \
+          && { [ "${note#pending-reply-missed:}" != "$note" ] \
+            || [ "${note#pending-reply-delivery-unknown:}" != "$note" ] \
+            || [ "${note#pending-reply-recovery-delivery-}" != "$note" ]; }; then
+          pending_reply_key=$key
+          pending_reply_previous=$lifecycle
+        else
+          pending_reply_key=
+          pending_reply_previous=
+        fi
         lifecycle=$verb
         ;;
     esac
   done < "$file"
   [ -n "$lifecycle" ] || return 1
   printf '%s\n' "$lifecycle"
+}
+
+fm_sup_status_key() {  # <status-line>
+  local line=$1 rest
+  rest=${line#*'[key='}
+  [ "$rest" != "$line" ] || return 0
+  rest=${rest%%']'*}
+  printf '%s\n' "$rest"
 }
 
 fm_sup_secondmate_idle() {  # <state-dir> <task-id> <meta-file>
